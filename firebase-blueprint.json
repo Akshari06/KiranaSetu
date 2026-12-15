@@ -1,0 +1,317 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Authenticated user account metadata storing immutable role ('customer' or 'owner'), immutable owner shopId binding, and basic profile fields (owner-only access).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string", "maxLength": 160 },
+        "name": { "type": "string", "maxLength": 100 },
+        "role": { "type": "string", "enum": ["customer", "owner"] },
+        "shopId": {
+          "type": "string",
+          "enum": ["malgudi-angadi", "akki-bele-house", "sakkare-spice", "chitha-express"]
+        },
+        "phone": { "type": "string", "maxLength": 24 },
+        "address": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "name", "role", "createdAt", "updatedAt"]
+    },
+    "CustomerProfile": {
+      "title": "CustomerProfile",
+      "description": "Private customer contact details and default neighborhood address (owner-only access).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string", "maxLength": 160 },
+        "name": { "type": "string", "maxLength": 100 },
+        "mobile": { "type": "string", "maxLength": 24 },
+        "whatsappNumber": { "type": "string", "maxLength": 24 },
+        "whatsappConsent": { "type": "boolean" },
+        "address": { "type": "string", "maxLength": 240 },
+        "activeAddressId": { "type": "string", "maxLength": 64 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "mobile", "whatsappNumber", "whatsappConsent", "address", "updatedAt"]
+    },
+    "SavedAddress": {
+      "title": "SavedAddress",
+      "description": "Customer saved delivery address with GPS/pinned coordinates and Home/Work/Other tag (strictly owner-only access).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "uid": { "type": "string" },
+        "label": { "type": "string", "enum": ["Home", "Work", "Other"] },
+        "houseNumber": { "type": "string", "maxLength": 80 },
+        "streetName": { "type": "string", "maxLength": 120 },
+        "area": { "type": "string", "maxLength": 120 },
+        "landmark": { "type": "string", "maxLength": 120 },
+        "city": { "type": "string", "maxLength": 80 },
+        "pincode": { "type": "string", "maxLength": 12 },
+        "formattedAddress": { "type": "string", "maxLength": 240 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "isDefault": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "uid",
+        "label",
+        "houseNumber",
+        "streetName",
+        "area",
+        "landmark",
+        "city",
+        "pincode",
+        "formattedAddress",
+        "lat",
+        "lng",
+        "isDefault",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Shop": {
+      "title": "Shop",
+      "description": "Registered neighborhood Kirana shop ownership record, delivery radius, and configurable merchant UPI QR settings (non-PII).",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string" },
+        "nameEn": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "deliveryRadiusKm": { "type": "number", "description": "Maximum shop delivery radius in kilometers (0.5 to 50 km)." },
+        "merchantUpiId": { "type": "string", "maxLength": 100, "description": "Owner-configured merchant UPI ID for dynamic QR checkout." },
+        "merchantUpiName": { "type": "string", "maxLength": 80, "description": "Owner-configured merchant display name for dynamic QR checkout." },
+        "openingTime": { "type": "string", "maxLength": 5, "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$", "description": "Owner-configured daily opening time in 24-hour HH:MM format." },
+        "closingTime": { "type": "string", "maxLength": 5, "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$", "description": "Owner-configured daily closing time in 24-hour HH:MM format." },
+        "manualStatus": { "type": "string", "enum": ["auto", "open", "closed"], "description": "Shop status control mode: auto follows schedule, or manual open/closed override." },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "nameEn", "ownerUid", "updatedAt"]
+    },
+    "ShopPrivateSettings": {
+      "title": "ShopPrivateSettings",
+      "description": "Private per-shop owner settings (shop owner only).",
+      "type": "object",
+      "properties": {
+        "storeId": { "type": "string" },
+        "whatsappNumber": { "type": "string", "maxLength": 24 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["storeId", "whatsappNumber", "updatedAt"]
+    },
+    "ShopInventoryItem": {
+      "title": "ShopInventoryItem",
+      "description": "Per-shop live stock quantity (with canonical base units), selling unit config, price, availability, and optional custom product metadata.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string" },
+        "storeId": { "type": "string" },
+        "stockQty": { "type": "integer" },
+        "stockBaseQty": { "type": "integer" },
+        "price": { "type": "number" },
+        "available": { "type": "boolean" },
+        "minStockAlert": { "type": "integer" },
+        "minAlertBaseQty": { "type": "integer" },
+        "sellingUnit": { "type": "string", "enum": ["g", "kg", "ml", "L", "pcs", "pkt", "other"] },
+        "baseUnit": { "type": "string", "enum": ["g", "ml", "pcs"] },
+        "priceUnitBaseQty": { "type": "integer" },
+        "minOrderBaseQty": { "type": "integer" },
+        "stepBaseQty": { "type": "integer" },
+        "customUnitLabel": { "type": "string", "maxLength": 30 },
+        "expiryDate": { "type": "string" },
+        "isCustom": { "type": "boolean" },
+        "nameEn": { "type": "string" },
+        "nameKn": { "type": "string" },
+        "nameHi": { "type": "string" },
+        "brandName": { "type": "string", "maxLength": 100 },
+        "category": { "type": "string", "maxLength": 80 },
+        "subcategory": { "type": "string", "maxLength": 80 },
+        "packageSize": { "type": "string", "maxLength": 40 },
+        "unitEn": { "type": "string" },
+        "unitKn": { "type": "string" },
+        "image": { "type": "string" },
+        "imageFormat": { "type": "string", "enum": ["jpg", "jpeg", "png"] },
+        "priceUnavailable": { "type": "boolean" },
+        "needsReview": { "type": "boolean" },
+        "sourcePdfHash": { "type": "string", "maxLength": 64 },
+        "createdAtMs": { "type": "integer" },
+        "baseIdentity": { "type": "string" },
+        "lastOrderId": { "type": "string" },
+        "deleted": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "storeId", "stockQty", "price", "available", "minStockAlert", "updatedAt"]
+    },
+    "ShopInventoryCost": {
+      "title": "ShopInventoryCost",
+      "description": "Private per-shop product cost price for real gross profit calculation (shop owner only).",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string" },
+        "storeId": { "type": "string" },
+        "costPrice": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "storeId", "costPrice", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Single-shop Kirana customer order with lifecycle tracking.",
+      "type": "object",
+      "properties": {
+        "orderNumber": { "type": "string" },
+        "storeId": { "type": "string" },
+        "customerUid": { "type": "string" },
+        "customerEmail": { "type": "string", "maxLength": 160 },
+        "customerName": { "type": "string" },
+        "customerPhone": { "type": "string" },
+        "customerWhatsapp": { "type": "string" },
+        "customerWhatsappConsent": { "type": "boolean" },
+        "customerAddress": { "type": "string" },
+        "fulfilmentMode": { "type": "string", "enum": ["self-pickup", "shop-delivery"] },
+        "paymentMethod": { "type": "string", "enum": ["UPI", "COD", "Cash on Delivery"] },
+        "paymentChannel": {
+          "type": "string",
+          "enum": ["Google Pay", "PhonePe", "Paytm", "BHIM UPI", "Other UPI Apps", "UPI ID / QR"]
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": [
+            "Awaiting Verification",
+            "Payment Verified",
+            "Payment Rejected",
+            "Pending",
+            "Paid",
+            "Successful",
+            "Failed",
+            "Cancelled"
+          ]
+        },
+        "merchantUpiId": { "type": "string", "maxLength": 100 },
+        "utrNumber": { "type": "string", "maxLength": 35 },
+        "paymentScreenshotUrl": { "type": "string", "maxLength": 200 },
+        "transactionId": { "type": "string", "maxLength": 80 },
+        "checkoutAttemptId": { "type": "string", "maxLength": 80 },
+        "paymentVerifiedAt": { "type": "string", "format": "date-time" },
+        "verifiedByUid": { "type": "string", "maxLength": 128 },
+        "verifiedByName": { "type": "string", "maxLength": 100 },
+        "verificationNote": { "type": "string", "maxLength": 200 },
+        "status": {
+          "type": "string",
+          "enum": [
+            "Awaiting Payment Verification",
+            "Payment Verified",
+            "Payment Rejected",
+            "Order Placed",
+            "Order Confirmed",
+            "Preparing Your Order",
+            "Ready for Pickup",
+            "Out for Delivery",
+            "Delivered",
+            "Cancelled",
+            "Payment Pending",
+            "Payment Failed",
+            "New Order",
+            "Pending",
+            "Accepted",
+            "Processing",
+            "Preparing",
+            "Out for Shop Delivery",
+            "Completed"
+          ]
+        },
+        "stockDeducted": { "type": "boolean" },
+        "items": { "type": "array" },
+        "totalItems": { "type": "integer" },
+        "subtotal": { "type": "number" },
+        "discount": { "type": "number" },
+        "deliveryFee": { "type": "number" },
+        "grandTotal": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orderNumber",
+        "storeId",
+        "customerUid",
+        "customerName",
+        "customerPhone",
+        "customerAddress",
+        "fulfilmentMode",
+        "paymentMethod",
+        "paymentStatus",
+        "status",
+        "stockDeducted",
+        "items",
+        "totalItems",
+        "subtotal",
+        "discount",
+        "deliveryFee",
+        "grandTotal",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UsedUtr": {
+      "title": "UsedUtr",
+      "description": "Unique UPI Transaction Reference Number (UTR) registry preventing duplicate UTR submissions across orders (zero customer PII).",
+      "type": "object",
+      "properties": {
+        "utrKey": { "type": "string", "maxLength": 35 },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "storeId": { "type": "string", "maxLength": 64 },
+        "customerUid": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["submitted", "verified", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["utrKey", "orderId", "storeId", "customerUid", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": "UserAccount",
+      "description": "Authenticated user role ('customer' or 'owner') and account details, strictly readable/writable only by the user with immutable role."
+    },
+    "/customers/{uid}": {
+      "schema": "CustomerProfile",
+      "description": "Private customer profile, contact details, and active delivery coordinates (customer-only)."
+    },
+    "/customers/{uid}/addresses/{addressId}": {
+      "schema": "SavedAddress",
+      "description": "Customer saved addresses (Home, Work, Other) with structured fields and pinned coordinates (strictly customer-only)."
+    },
+    "/shops/{shopId}": {
+      "schema": "Shop",
+      "description": "Shop ownership mapping, delivery radius, and configurable merchant UPI settings (zero PII)."
+    },
+    "/shops/{shopId}/privateSettings/{docId}": {
+      "schema": "ShopPrivateSettings",
+      "description": "Private shop owner settings (shop owner only)."
+    },
+    "/shops/{shopId}/inventory/{productId}": {
+      "schema": "ShopInventoryItem",
+      "description": "Publicly readable per-shop inventory with flexible selling units; owner-managed with transaction-bound stock decrements."
+    },
+    "/shops/{shopId}/inventoryCosts/{productId}": {
+      "schema": "ShopInventoryCost",
+      "description": "Private shop owner cost prices for gross profit calculation."
+    },
+    "/orders/{orderId}": {
+      "schema": "Order",
+      "description": "Customer orders isolated strictly to the customer who placed them and the single shop owner."
+    },
+    "/usedUtrs/{utrKey}": {
+      "schema": "UsedUtr",
+      "description": "Uniqueness lock keyed by normalized uppercase UTR to prevent duplicate UTR submissions across orders."
+    }
+  }
+}

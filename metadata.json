@@ -1,0 +1,12 @@
+{
+  "name": "Remix Remix Remix Remix KiranaSetu",
+  "description": "Sunlit South Indian neighborhood Kirana discovery, live stock verification, Chitha list matching, and multi-store grocery basket fulfilment.",
+  "requestFramePermissions": [
+    "microphone",
+    "camera",
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

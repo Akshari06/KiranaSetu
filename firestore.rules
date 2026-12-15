@@ -1,0 +1,781 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── Global Default-Deny Safety Net ──
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ── Helper Functions ──
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 2 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUtrKey(utr) {
+      return utr is string && utr.size() >= 8 && utr.size() <= 35 && utr.matches('^[A-Z0-9]+$');
+    }
+
+    function isValidProofUrl(url) {
+      return url is string && url.size() >= 10 && url.size() <= 200 && url.matches('^/assets/payment-proofs/[a-zA-Z0-9_.-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidShopId(shopId) {
+      return shopId in [
+        'malgudi-angadi',
+        'akki-bele-house',
+        'sakkare-spice',
+        'chitha-express'
+      ];
+    }
+
+    function isOwnerAccount() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'owner';
+    }
+
+    function ownerHasAssignedShop() {
+      return isOwnerAccount()
+        && ('shopId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+        && isValidShopId(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.shopId);
+    }
+
+    function ownerBoundShopIdMatches(shopId) {
+      return !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        || !('shopId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+        || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.shopId == shopId;
+    }
+
+    function isShopOwner(shopId) {
+      return isOwnerAccount()
+        && isValidShopId(shopId)
+        && ownerBoundShopIdMatches(shopId)
+        && exists(/databases/$(database)/documents/shops/$(shopId))
+        && get(/databases/$(database)/documents/shops/$(shopId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isValidCategory(cat) {
+      return cat is string && cat.size() >= 2 && cat.size() <= 80;
+    }
+
+    function isValidSellingUnit(u) {
+      return u in ['g', 'kg', 'ml', 'L', 'pcs', 'pkt', 'other'];
+    }
+
+    function isValidBaseUnit(u) {
+      return u in ['g', 'ml', 'pcs'];
+    }
+
+    function isValidOrderStatus(status) {
+      return status in [
+        'Awaiting Payment Verification',
+        'Payment Verified',
+        'Payment Rejected',
+        'Order Placed',
+        'Order Confirmed',
+        'Preparing Your Order',
+        'Ready for Pickup',
+        'Out for Delivery',
+        'Delivered',
+        'Cancelled',
+        'Payment Pending',
+        'Payment Failed',
+        'New Order',
+        'Pending',
+        'Accepted',
+        'Processing',
+        'Preparing',
+        'Out for Shop Delivery',
+        'Completed'
+      ];
+    }
+
+    function isValidPaymentStatus(status) {
+      return status in [
+        'Awaiting Verification',
+        'Payment Verified',
+        'Payment Rejected',
+        'Pending',
+        'Paid',
+        'Successful',
+        'Failed',
+        'Cancelled'
+      ];
+    }
+
+    function isValidUpiChannel(channel) {
+      return channel in [
+        'Google Pay',
+        'PhonePe',
+        'Paytm',
+        'BHIM UPI',
+        'Other UPI Apps',
+        'UPI ID / QR'
+      ];
+    }
+
+    function hasValidOptionalOrderPaymentFields() {
+      return (!('paymentChannel' in incoming()) || isValidUpiChannel(incoming().paymentChannel))
+        && (!('merchantUpiId' in incoming()) || (incoming().merchantUpiId is string && incoming().merchantUpiId.size() <= 100))
+        && (!('utrNumber' in incoming()) || isValidUtrKey(incoming().utrNumber))
+        && (!('paymentScreenshotUrl' in incoming()) || isValidProofUrl(incoming().paymentScreenshotUrl))
+        && (!('transactionId' in incoming()) || (incoming().transactionId is string && incoming().transactionId.size() <= 80))
+        && (!('checkoutAttemptId' in incoming()) || (incoming().checkoutAttemptId is string && incoming().checkoutAttemptId.size() <= 80))
+        && (!('verifiedByUid' in incoming()) || (incoming().verifiedByUid is string && incoming().verifiedByUid.size() <= 128))
+        && (!('verifiedByName' in incoming()) || (incoming().verifiedByName is string && incoming().verifiedByName.size() <= 100))
+        && (!('verificationNote' in incoming()) || (incoming().verificationNote is string && incoming().verificationNote.size() <= 200));
+    }
+
+    function isValidUserAccountBase(uid) {
+      return incoming().keys().hasAll(['uid', 'email', 'name', 'role', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'email', 'name', 'role', 'shopId', 'phone', 'address', 'createdAt', 'updatedAt'])
+        && incoming().uid == uid
+        && incoming().uid == request.auth.uid
+        && incoming().email is string && incoming().email.size() >= 3 && incoming().email.size() <= 160
+        && incoming().name is string && incoming().name.size() >= 1 && incoming().name.size() <= 100
+        && incoming().role in ['customer', 'owner']
+        && (!('shopId' in incoming()) || (incoming().role == 'owner' && isValidShopId(incoming().shopId)))
+        && (!('phone' in incoming()) || (incoming().phone is string && incoming().phone.size() <= 24))
+        && (!('address' in incoming()) || (incoming().address is string && incoming().address.size() <= 240))
+        && incoming().updatedAt == request.time;
+    }
+
+    function isValidNewUserAccount(uid) {
+      return isValidUserAccountBase(uid)
+        && incoming().createdAt == request.time;
+    }
+
+    function isValidCustomerProfile(uid) {
+      return incoming().keys().hasAll(['uid', 'name', 'mobile', 'whatsappNumber', 'whatsappConsent', 'address', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'email', 'name', 'mobile', 'whatsappNumber', 'whatsappConsent', 'address', 'activeAddressId', 'lat', 'lng', 'updatedAt'])
+        && incoming().uid == uid
+        && incoming().uid == request.auth.uid
+        && (!('email' in incoming()) || (incoming().email is string && incoming().email.size() <= 160))
+        && incoming().name is string && incoming().name.size() >= 1 && incoming().name.size() <= 100
+        && incoming().mobile is string && incoming().mobile.size() <= 24
+        && incoming().whatsappNumber is string && incoming().whatsappNumber.size() <= 24
+        && incoming().whatsappConsent is bool
+        && incoming().address is string && incoming().address.size() <= 240
+        && (!('activeAddressId' in incoming()) || (incoming().activeAddressId is string && incoming().activeAddressId.size() <= 64))
+        && (!('lat' in incoming()) || (incoming().lat is number && incoming().lat >= -90 && incoming().lat <= 90))
+        && (!('lng' in incoming()) || (incoming().lng is number && incoming().lng >= -180 && incoming().lng <= 180))
+        && incoming().updatedAt == request.time;
+    }
+
+    function isValidSavedAddressBase(uid, addressId) {
+      return incoming().keys().hasAll([
+          'id', 'uid', 'label', 'houseNumber', 'streetName', 'area', 'landmark',
+          'city', 'pincode', 'formattedAddress', 'lat', 'lng', 'isDefault',
+          'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'id', 'uid', 'label', 'houseNumber', 'streetName', 'area', 'landmark',
+          'city', 'pincode', 'formattedAddress', 'lat', 'lng', 'isDefault',
+          'createdAt', 'updatedAt'
+        ])
+        && incoming().id == addressId
+        && isValidId(addressId)
+        && incoming().id.size() <= 64
+        && incoming().uid == uid
+        && incoming().uid == request.auth.uid
+        && incoming().label in ['Home', 'Work', 'Other']
+        && incoming().houseNumber is string && incoming().houseNumber.size() <= 80
+        && incoming().streetName is string && incoming().streetName.size() <= 120
+        && incoming().area is string && incoming().area.size() <= 120
+        && incoming().landmark is string && incoming().landmark.size() <= 120
+        && incoming().city is string && incoming().city.size() <= 80
+        && incoming().pincode is string && incoming().pincode.size() <= 12
+        && incoming().formattedAddress is string && incoming().formattedAddress.size() >= 1 && incoming().formattedAddress.size() <= 240
+        && incoming().lat is number && incoming().lat >= -90 && incoming().lat <= 90
+        && incoming().lng is number && incoming().lng >= -180 && incoming().lng <= 180
+        && incoming().isDefault is bool
+        && incoming().updatedAt == request.time;
+    }
+
+    function isValidNewSavedAddress(uid, addressId) {
+      return isValidSavedAddressBase(uid, addressId)
+        && incoming().createdAt == request.time;
+    }
+
+    function isValidTimeHHMM(val) {
+      return val is string && val.size() == 5 && val.matches('^([01]\\d|2[0-3]):[0-5]\\d$');
+    }
+
+    function isValidShopDoc(shopId) {
+      return incoming().keys().hasAll(['shopId', 'nameEn', 'ownerUid', 'updatedAt'])
+        && incoming().keys().hasOnly(['shopId', 'nameEn', 'ownerUid', 'deliveryRadiusKm', 'merchantUpiId', 'merchantUpiName', 'openingTime', 'closingTime', 'manualStatus', 'updatedAt'])
+        && incoming().shopId == shopId
+        && isValidShopId(shopId)
+        && incoming().nameEn is string
+        && incoming().nameEn.size() >= 2 && incoming().nameEn.size() <= 80
+        && incoming().ownerUid is string
+        && incoming().ownerUid.size() <= 128
+        && (!('deliveryRadiusKm' in incoming()) || (incoming().deliveryRadiusKm is number && incoming().deliveryRadiusKm >= 0.5 && incoming().deliveryRadiusKm <= 50))
+        && (!('merchantUpiId' in incoming()) || (incoming().merchantUpiId is string && incoming().merchantUpiId.size() <= 100))
+        && (!('merchantUpiName' in incoming()) || (incoming().merchantUpiName is string && incoming().merchantUpiName.size() <= 80))
+        && (!('openingTime' in incoming()) || isValidTimeHHMM(incoming().openingTime))
+        && (!('closingTime' in incoming()) || isValidTimeHHMM(incoming().closingTime))
+        && (!('manualStatus' in incoming()) || incoming().manualStatus in ['auto', 'open', 'closed'])
+        && incoming().updatedAt == request.time;
+    }
+
+    function isValidShopPrivateSettings(shopId) {
+      return incoming().keys().hasAll(['storeId', 'whatsappNumber', 'updatedAt'])
+        && incoming().keys().hasOnly(['storeId', 'whatsappNumber', 'updatedAt'])
+        && incoming().storeId == shopId
+        && isValidShopId(shopId)
+        && incoming().whatsappNumber is string
+        && incoming().whatsappNumber.size() >= 6 && incoming().whatsappNumber.size() <= 24
+        && incoming().updatedAt == request.time;
+    }
+
+    function isValidInventoryDoc(shopId, productId) {
+      return incoming().keys().hasAll(['productId', 'storeId', 'stockQty', 'price', 'available', 'minStockAlert', 'updatedAt'])
+        && incoming().keys().hasOnly([
+          'productId', 'storeId', 'stockQty', 'stockBaseQty', 'price', 'available',
+          'minStockAlert', 'minAlertBaseQty', 'sellingUnit', 'baseUnit',
+          'priceUnitBaseQty', 'minOrderBaseQty', 'stepBaseQty', 'customUnitLabel',
+          'expiryDate', 'isCustom', 'nameEn', 'nameKn', 'nameHi', 'brandName',
+          'category', 'subcategory', 'packageSize', 'unitEn', 'unitKn', 'image',
+          'imageFormat', 'priceUnavailable', 'needsReview', 'sourcePdfHash',
+          'createdAtMs', 'baseIdentity', 'lastOrderId', 'deleted', 'updatedAt'
+        ])
+        && incoming().productId == productId
+        && isValidId(productId)
+        && incoming().productId.size() <= 80
+        && incoming().storeId == shopId
+        && isValidShopId(shopId)
+        && incoming().stockQty is int
+        && incoming().stockQty >= 0 && incoming().stockQty <= 100000000
+        && (!('stockBaseQty' in incoming()) || (incoming().stockBaseQty is int && incoming().stockBaseQty >= 0 && incoming().stockBaseQty <= 100000000))
+        && incoming().price is number
+        && incoming().price >= 0 && incoming().price <= 100000
+        && (incoming().price > 0 || ('priceUnavailable' in incoming() && incoming().priceUnavailable == true))
+        && incoming().available is bool
+        && incoming().minStockAlert is int
+        && incoming().minStockAlert >= 0 && incoming().minStockAlert <= 10000000
+        && (!('minAlertBaseQty' in incoming()) || (incoming().minAlertBaseQty is int && incoming().minAlertBaseQty >= 0 && incoming().minAlertBaseQty <= 10000000))
+        && (!('sellingUnit' in incoming()) || isValidSellingUnit(incoming().sellingUnit))
+        && (!('baseUnit' in incoming()) || isValidBaseUnit(incoming().baseUnit))
+        && (!('priceUnitBaseQty' in incoming()) || (incoming().priceUnitBaseQty is int && incoming().priceUnitBaseQty >= 1 && incoming().priceUnitBaseQty <= 100000))
+        && (!('minOrderBaseQty' in incoming()) || (incoming().minOrderBaseQty is int && incoming().minOrderBaseQty >= 1 && incoming().minOrderBaseQty <= 100000))
+        && (!('stepBaseQty' in incoming()) || (incoming().stepBaseQty is int && incoming().stepBaseQty >= 1 && incoming().stepBaseQty <= 100000))
+        && (!('customUnitLabel' in incoming()) || (incoming().customUnitLabel is string && incoming().customUnitLabel.size() <= 30))
+        && (!('expiryDate' in incoming()) || (incoming().expiryDate is string && incoming().expiryDate.size() <= 20))
+        && (!('isCustom' in incoming()) || incoming().isCustom is bool)
+        && (!('nameEn' in incoming()) || (incoming().nameEn is string && incoming().nameEn.size() >= 1 && incoming().nameEn.size() <= 120))
+        && (!('nameKn' in incoming()) || (incoming().nameKn is string && incoming().nameKn.size() <= 120))
+        && (!('nameHi' in incoming()) || (incoming().nameHi is string && incoming().nameHi.size() <= 120))
+        && (!('brandName' in incoming()) || (incoming().brandName is string && incoming().brandName.size() <= 100))
+        && (!('category' in incoming()) || isValidCategory(incoming().category))
+        && (!('subcategory' in incoming()) || (incoming().subcategory is string && incoming().subcategory.size() <= 80))
+        && (!('packageSize' in incoming()) || (incoming().packageSize is string && incoming().packageSize.size() <= 40))
+        && (!('unitEn' in incoming()) || (incoming().unitEn is string && incoming().unitEn.size() >= 1 && incoming().unitEn.size() <= 40))
+        && (!('unitKn' in incoming()) || (incoming().unitKn is string && incoming().unitKn.size() <= 40))
+        && (!('image' in incoming()) || (incoming().image is string && incoming().image.size() <= 300))
+        && (!('imageFormat' in incoming()) || incoming().imageFormat in ['jpg', 'jpeg', 'png'])
+        && (!('priceUnavailable' in incoming()) || incoming().priceUnavailable is bool)
+        && (!('needsReview' in incoming()) || incoming().needsReview is bool)
+        && (!('sourcePdfHash' in incoming()) || (incoming().sourcePdfHash is string && incoming().sourcePdfHash.size() <= 64))
+        && (!('createdAtMs' in incoming()) || (incoming().createdAtMs is int && incoming().createdAtMs >= 0))
+        && (!('baseIdentity' in incoming()) || (incoming().baseIdentity is string && incoming().baseIdentity.size() <= 60))
+        && (!('lastOrderId' in incoming()) || (incoming().lastOrderId is string && incoming().lastOrderId.size() <= 64))
+        && (!('deleted' in incoming()) || incoming().deleted is bool)
+        && incoming().updatedAt == request.time;
+    }
+
+    function isValidCostDoc(shopId, productId) {
+      return incoming().keys().hasAll(['productId', 'storeId', 'costPrice', 'updatedAt'])
+        && incoming().keys().hasOnly(['productId', 'storeId', 'costPrice', 'updatedAt'])
+        && incoming().productId == productId
+        && isValidId(productId)
+        && incoming().storeId == shopId
+        && isValidShopId(shopId)
+        && incoming().costPrice is number
+        && incoming().costPrice >= 0 && incoming().costPrice <= 100000
+        && incoming().updatedAt == request.time;
+    }
+
+    function isValidNewUsedUtr(utrKey) {
+      return incoming().keys().hasAll(['utrKey', 'orderId', 'storeId', 'customerUid', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['utrKey', 'orderId', 'storeId', 'customerUid', 'status', 'createdAt', 'updatedAt'])
+        && incoming().utrKey == utrKey
+        && isValidUtrKey(utrKey)
+        && isValidId(incoming().orderId)
+        && isValidShopId(incoming().storeId)
+        && incoming().customerUid == request.auth.uid
+        && incoming().status == 'submitted'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+    }
+
+    function isValidUsedUtrUpdate(utrKey) {
+      return incoming().keys().hasAll(['utrKey', 'orderId', 'storeId', 'customerUid', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['utrKey', 'orderId', 'storeId', 'customerUid', 'status', 'createdAt', 'updatedAt'])
+        && incoming().utrKey == utrKey
+        && incoming().status in ['verified', 'rejected']
+        && incoming().updatedAt == request.time;
+    }
+
+    function isValidNewOrder(orderId) {
+      return incoming().keys().hasAll([
+          'orderNumber', 'storeId', 'customerUid', 'customerName', 'customerPhone',
+          'customerAddress', 'fulfilmentMode', 'paymentMethod', 'paymentStatus',
+          'status', 'stockDeducted', 'items', 'totalItems', 'subtotal', 'discount',
+          'deliveryFee', 'grandTotal', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'orderNumber', 'storeId', 'customerUid', 'customerEmail', 'customerName', 'customerPhone',
+          'customerWhatsapp', 'customerWhatsappConsent',
+          'customerAddress', 'fulfilmentMode', 'paymentMethod', 'paymentChannel',
+          'paymentStatus', 'merchantUpiId', 'utrNumber', 'paymentScreenshotUrl',
+          'transactionId', 'checkoutAttemptId',
+          'status', 'stockDeducted', 'items', 'totalItems', 'subtotal', 'discount',
+          'deliveryFee', 'grandTotal', 'createdAt', 'updatedAt'
+        ])
+        && incoming().orderNumber is string
+        && incoming().orderNumber.size() >= 4 && incoming().orderNumber.size() <= 32
+        && isValidShopId(incoming().storeId)
+        && incoming().customerUid == request.auth.uid
+        && (!('customerEmail' in incoming()) || (incoming().customerEmail is string && incoming().customerEmail.size() <= 160))
+        && incoming().customerName is string
+        && incoming().customerName.size() >= 1 && incoming().customerName.size() <= 100
+        && incoming().customerPhone is string
+        && incoming().customerPhone.size() >= 6 && incoming().customerPhone.size() <= 24
+        && (!('customerWhatsapp' in incoming()) || (incoming().customerWhatsapp is string && incoming().customerWhatsapp.size() <= 24))
+        && (!('customerWhatsappConsent' in incoming()) || incoming().customerWhatsappConsent is bool)
+        && incoming().customerAddress is string
+        && incoming().customerAddress.size() <= 240
+        && incoming().fulfilmentMode in ['self-pickup', 'shop-delivery']
+        && incoming().paymentMethod in ['UPI', 'COD', 'Cash on Delivery']
+        && isValidPaymentStatus(incoming().paymentStatus)
+        && hasValidOptionalOrderPaymentFields()
+        && (
+          (
+            incoming().paymentMethod == 'UPI'
+            && incoming().paymentStatus == 'Awaiting Verification'
+            && incoming().status == 'Awaiting Payment Verification'
+            && incoming().stockDeducted == false
+            && 'utrNumber' in incoming()
+            && isValidUtrKey(incoming().utrNumber)
+            && existsAfter(/databases/$(database)/documents/usedUtrs/$(incoming().utrNumber))
+            && getAfter(/databases/$(database)/documents/usedUtrs/$(incoming().utrNumber)).data.orderId == orderId
+          )
+          || (
+            incoming().paymentMethod in ['COD', 'Cash on Delivery']
+            && incoming().paymentStatus == 'Pending'
+            && incoming().status in ['Order Confirmed', 'Order Placed', 'New Order']
+            && incoming().stockDeducted == true
+          )
+        )
+        && incoming().stockDeducted is bool
+        && incoming().items is list
+        && incoming().items.size() >= 1 && incoming().items.size() <= 100
+        && incoming().items[0] is map
+        && incoming().totalItems is int
+        && incoming().totalItems >= 1 && incoming().totalItems <= 500
+        && incoming().subtotal is number
+        && incoming().subtotal > 0 && incoming().subtotal <= 500000
+        && incoming().discount is number
+        && incoming().discount >= 0 && incoming().discount <= incoming().subtotal
+        && incoming().deliveryFee is number
+        && incoming().deliveryFee >= 0 && incoming().deliveryFee <= 500
+        && incoming().grandTotal is number
+        && incoming().grandTotal >= 0 && incoming().grandTotal <= 500500
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+    }
+
+    function isValidOrderUpdate() {
+      return isValidOrderStatus(incoming().status)
+        && isValidPaymentStatus(incoming().paymentStatus)
+        && hasValidOptionalOrderPaymentFields()
+        && incoming().stockDeducted is bool
+        && incoming().updatedAt == request.time;
+    }
+
+    // ── 0A. Authenticated User Accounts & Immutable Role + Owner Shop Binding ──
+    match /users/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && isValidNewUserAccount(uid)
+        && (
+          !('shopId' in incoming())
+          || (
+            incoming().role == 'owner'
+            && (
+              (
+                exists(/databases/$(database)/documents/shops/$(incoming().shopId))
+                && get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.ownerUid == request.auth.uid
+              )
+              || (
+                existsAfter(/databases/$(database)/documents/shops/$(incoming().shopId))
+                && getAfter(/databases/$(database)/documents/shops/$(incoming().shopId)).data.ownerUid == request.auth.uid
+              )
+            )
+          )
+        );
+      allow update: if isSignedIn()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && isValidUserAccountBase(uid)
+        && incoming().uid == existing().uid
+        && incoming().role == existing().role
+        && incoming().createdAt == existing().createdAt
+        && (
+          (
+            (!('shopId' in existing()) || incoming().shopId == existing().shopId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'address', 'email', 'updatedAt'])
+          )
+          || (
+            existing().role == 'owner'
+            && !('shopId' in existing())
+            && 'shopId' in incoming()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['shopId', 'updatedAt'])
+            && (
+              (
+                exists(/databases/$(database)/documents/shops/$(incoming().shopId))
+                && get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.ownerUid == request.auth.uid
+              )
+              || (
+                existsAfter(/databases/$(database)/documents/shops/$(incoming().shopId))
+                && getAfter(/databases/$(database)/documents/shops/$(incoming().shopId)).data.ownerUid == request.auth.uid
+              )
+            )
+          )
+        );
+      allow delete: if false;
+    }
+
+    // ── 0B. Private Customer Profiles & Saved Addresses (Customer-Only PII Isolation) ──
+    match /customers/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow list: if false;
+      allow create, update: if isSignedIn() && isValidId(uid) && request.auth.uid == uid && isValidCustomerProfile(uid);
+      allow delete: if false;
+
+      match /addresses/{addressId} {
+        allow get: if isSignedIn()
+          && isValidId(uid)
+          && isValidId(addressId)
+          && request.auth.uid == uid;
+        allow list: if isSignedIn()
+          && isValidId(uid)
+          && request.auth.uid == uid
+          && existing().uid == request.auth.uid;
+        allow create: if isSignedIn()
+          && isValidId(uid)
+          && isValidId(addressId)
+          && request.auth.uid == uid
+          && isValidNewSavedAddress(uid, addressId);
+        allow update: if isSignedIn()
+          && isValidId(uid)
+          && isValidId(addressId)
+          && request.auth.uid == uid
+          && isValidSavedAddressBase(uid, addressId)
+          && incoming().uid == existing().uid
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'label', 'houseNumber', 'streetName', 'area', 'landmark',
+            'city', 'pincode', 'formattedAddress', 'lat', 'lng', 'isDefault', 'updatedAt'
+          ]);
+        allow delete: if isSignedIn()
+          && isValidId(uid)
+          && isValidId(addressId)
+          && request.auth.uid == uid;
+      }
+    }
+
+    // ── 1. Shop Ownership Registry, Delivery Radius & Merchant UPI Config (Strict Single-Shop Isolation for Owners) ──
+    match /shops/{shopId} {
+      allow get: if isValidShopId(shopId)
+        && (
+          !isOwnerAccount()
+          || (
+            ownerBoundShopIdMatches(shopId)
+            && (
+              resource == null
+              || existing().ownerUid == request.auth.uid
+              || (!ownerHasAssignedShop() && existing().ownerUid == '')
+            )
+          )
+        );
+      allow list: if isSignedIn()
+        && (
+          !isOwnerAccount()
+          || (
+            existing().ownerUid == request.auth.uid
+            && ownerBoundShopIdMatches(existing().shopId)
+          )
+        );
+      allow create: if isSignedIn()
+        && isValidShopDoc(shopId)
+        && incoming().ownerUid == request.auth.uid
+        && ownerBoundShopIdMatches(shopId)
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'owner'
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.shopId == shopId;
+      allow update: if isSignedIn()
+        && isValidShopDoc(shopId)
+        && (
+          (
+            isShopOwner(shopId)
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'nameEn', 'deliveryRadiusKm', 'merchantUpiId', 'merchantUpiName',
+              'openingTime', 'closingTime', 'manualStatus', 'updatedAt'
+            ])
+          )
+          || (
+            existing().ownerUid == ''
+            && incoming().ownerUid == request.auth.uid
+            && ownerBoundShopIdMatches(shopId)
+            && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+            && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'owner'
+            && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.shopId == shopId
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'nameEn', 'ownerUid', 'deliveryRadiusKm', 'merchantUpiId', 'merchantUpiName',
+              'openingTime', 'closingTime', 'manualStatus', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+
+      // ── 1B. Private Shop Owner Settings (Strictly Shop Owner ONLY) ──
+      match /privateSettings/{docId} {
+        allow get: if isValidShopId(shopId) && isValidId(docId) && isShopOwner(shopId);
+        allow list: if isValidShopId(shopId) && isShopOwner(shopId);
+        allow create, update: if isValidShopId(shopId) && isValidId(docId) && isValidShopPrivateSettings(shopId) && isShopOwner(shopId);
+        allow delete: if isValidShopId(shopId) && isValidId(docId) && isShopOwner(shopId);
+      }
+
+      // ── 2. Per-Shop Public Inventory ──
+      match /inventory/{productId} {
+        function isCustomerOrderBound() {
+          return isSignedIn()
+            && !isOwnerAccount()
+            && incoming().lastOrderId is string
+            && incoming().lastOrderId.size() >= 6 && incoming().lastOrderId.size() <= 64
+            && !exists(/databases/$(database)/documents/orders/$(incoming().lastOrderId))
+            && existsAfter(/databases/$(database)/documents/orders/$(incoming().lastOrderId))
+            && getAfter(/databases/$(database)/documents/orders/$(incoming().lastOrderId)).data.customerUid == request.auth.uid
+            && getAfter(/databases/$(database)/documents/orders/$(incoming().lastOrderId)).data.storeId == shopId
+            && getAfter(/databases/$(database)/documents/orders/$(incoming().lastOrderId)).data.paymentMethod in ['COD', 'Cash on Delivery']
+            && getAfter(/databases/$(database)/documents/orders/$(incoming().lastOrderId)).data.stockDeducted == true;
+        }
+
+        function isStandardSeedKeysOnly() {
+          return incoming().keys().hasOnly([
+            'productId', 'storeId', 'stockQty', 'stockBaseQty', 'price', 'available',
+            'minStockAlert', 'minAlertBaseQty', 'sellingUnit', 'baseUnit',
+            'priceUnitBaseQty', 'minOrderBaseQty', 'stepBaseQty', 'lastOrderId', 'updatedAt'
+          ]);
+        }
+
+        allow get: if isValidShopId(shopId)
+          && isValidId(productId)
+          && (!isOwnerAccount() || isShopOwner(shopId));
+        allow list: if isValidShopId(shopId)
+          && (!isOwnerAccount() || isShopOwner(shopId));
+
+        allow create: if isValidInventoryDoc(shopId, productId)
+          && (
+            isShopOwner(shopId)
+            || (
+              // Atomic initial stock creation & deduction strictly bound to creating a brand-new COD order in the same transaction
+              isCustomerOrderBound()
+              && isStandardSeedKeysOnly()
+              && incoming().price > 0
+              && incoming().stockQty <= 10000000
+              && (!('stockBaseQty' in incoming()) || incoming().stockBaseQty <= 10000000)
+            )
+          );
+
+        allow update: if isValidInventoryDoc(shopId, productId)
+          && (
+            isShopOwner(shopId)
+            || (
+              // Atomic stock decrement strictly bound to creating a brand-new COD order in the same transaction
+              isCustomerOrderBound()
+              && (
+                (
+                  (
+                    incoming().diff(existing()).affectedKeys().hasOnly(['stockQty', 'stockBaseQty', 'available', 'lastOrderId', 'updatedAt'])
+                    || (
+                      existing().price <= 0
+                      && incoming().diff(existing()).affectedKeys().hasOnly(['stockQty', 'stockBaseQty', 'available', 'lastOrderId', 'updatedAt', 'price', 'priceUnavailable'])
+                      && incoming().price > 0
+                      && (!('priceUnavailable' in incoming()) || incoming().priceUnavailable == false)
+                    )
+                  )
+                  && (
+                    (
+                      'stockBaseQty' in existing()
+                      && 'stockBaseQty' in incoming()
+                      && incoming().stockBaseQty < existing().stockBaseQty
+                      && (existing().stockBaseQty - incoming().stockBaseQty) <= 1000000
+                      && incoming().stockQty == incoming().stockBaseQty
+                    )
+                    || (
+                      !('stockBaseQty' in existing())
+                      && incoming().stockQty < existing().stockQty
+                      && (existing().stockQty - incoming().stockQty) <= 1000000
+                    )
+                  )
+                )
+                || (
+                  // One-time atomic upgrade of legacy unpriced zero-stock stub on first customer order
+                  existing().price == 0
+                  && existing().stockQty == 0
+                  && (!('lastOrderId' in existing()) || existing().lastOrderId == '')
+                  && isStandardSeedKeysOnly()
+                  && incoming().price > 0
+                  && incoming().stockQty <= 10000000
+                  && (!('stockBaseQty' in incoming()) || incoming().stockBaseQty <= 10000000)
+                )
+              )
+            )
+          );
+
+        allow delete: if isValidShopId(shopId) && isValidId(productId) && isShopOwner(shopId);
+      }
+
+      // ── 3. Per-Shop Private Cost Prices (Strictly Shop Owner ONLY) ──
+      match /inventoryCosts/{productId} {
+        allow get: if isValidShopId(shopId) && isValidId(productId) && isShopOwner(shopId);
+        allow list: if isValidShopId(shopId) && isShopOwner(shopId);
+        allow create, update: if isValidCostDoc(shopId, productId) && isShopOwner(shopId);
+        allow delete: if isValidShopId(shopId) && isValidId(productId) && isShopOwner(shopId);
+      }
+    }
+
+    // ── 4. Single-Shop Customer Orders (Strict PII, Shop Isolation & Admin-Only Payment Verification) ──
+    match /orders/{orderId} {
+      allow get: if isSignedIn()
+        && isValidId(orderId)
+        && (
+          existing().customerUid == request.auth.uid
+          || isShopOwner(existing().storeId)
+        );
+
+      allow list: if isSignedIn()
+        && (
+          existing().customerUid == request.auth.uid
+          || (existing().storeId == 'malgudi-angadi' && isShopOwner('malgudi-angadi'))
+          || (existing().storeId == 'akki-bele-house' && isShopOwner('akki-bele-house'))
+          || (existing().storeId == 'sakkare-spice' && isShopOwner('sakkare-spice'))
+          || (existing().storeId == 'chitha-express' && isShopOwner('chitha-express'))
+        );
+
+      allow create: if isSignedIn() && isValidId(orderId) && isValidNewOrder(orderId);
+
+      // Strictly Shop Owner ONLY: Customers can NEVER self-verify UPI payments or mutate order state after placement
+      allow update: if isSignedIn()
+        && isValidId(orderId)
+        && isValidOrderUpdate()
+        && isShopOwner(existing().storeId)
+        && incoming().orderNumber == existing().orderNumber
+        && incoming().storeId == existing().storeId
+        && incoming().customerUid == existing().customerUid
+        && incoming().paymentMethod == existing().paymentMethod
+        && incoming().grandTotal == existing().grandTotal
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Action 1: Admin verifies or rejects a UPI payment request awaiting verification
+          (
+            existing().paymentMethod == 'UPI'
+            && existing().paymentStatus == 'Awaiting Verification'
+            && existing().status == 'Awaiting Payment Verification'
+            && incoming().verifiedByUid == request.auth.uid
+            && incoming().paymentVerifiedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'paymentStatus', 'stockDeducted',
+              'paymentVerifiedAt', 'verifiedByUid', 'verifiedByName',
+              'verificationNote', 'updatedAt'
+            ])
+            && (
+              (
+                incoming().paymentStatus == 'Payment Verified'
+                && incoming().status == 'Order Confirmed'
+                && incoming().stockDeducted == true
+              )
+              || (
+                incoming().paymentStatus == 'Payment Rejected'
+                && incoming().status == 'Payment Rejected'
+                && incoming().stockDeducted == false
+              )
+            )
+          )
+          // Action 2: Shop owner advances active confirmed orders (non-terminal, not awaiting UPI verification)
+          || (
+            existing().status != 'Completed'
+            && existing().status != 'Delivered'
+            && existing().status != 'Cancelled'
+            && existing().status != 'Payment Rejected'
+            && existing().status != 'Awaiting Payment Verification'
+            && existing().paymentStatus != 'Awaiting Verification'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'stockDeducted', 'updatedAt'])
+          )
+          // Action 3: Shop owner marks COD cash collected (Paid) on a Delivered COD order
+          || (
+            existing().paymentMethod in ['COD', 'Cash on Delivery']
+            && existing().status == 'Delivered'
+            && existing().paymentStatus == 'Pending'
+            && incoming().status == 'Delivered'
+            && incoming().paymentStatus == 'Paid'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // ── 5. Unique UTR Lock Registry (Prevents Duplicate UTR Submissions Across Orders) ──
+    match /usedUtrs/{utrKey} {
+      allow get: if isSignedIn()
+        && isValidUtrKey(utrKey)
+        && (
+          resource == null
+          || existing().customerUid == request.auth.uid
+          || isShopOwner(existing().storeId)
+        );
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidUtrKey(utrKey)
+        && isValidNewUsedUtr(utrKey)
+        && existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId))
+        && getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerUid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.storeId == incoming().storeId
+        && getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.utrNumber == utrKey;
+      allow update: if isSignedIn()
+        && isValidUtrKey(utrKey)
+        && isValidUsedUtrUpdate(utrKey)
+        && isShopOwner(existing().storeId)
+        && existing().status == 'submitted'
+        && incoming().utrKey == existing().utrKey
+        && incoming().orderId == existing().orderId
+        && incoming().storeId == existing().storeId
+        && incoming().customerUid == existing().customerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if false;
+    }
+  }
+}
